@@ -494,7 +494,16 @@
     };
 
     // --- ホスト側処理 ---
+// --- ホスト側処理 ---
     async function startHosting() {
+      // 画面共有（getDisplayMedia）に対応しているかチェック
+      if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+        const msg = 'お使いのブラウザは画面共有に対応していません。画面共有はPCのブラウザから行ってください（視聴・書き込みはスマホでも可能です）。';
+        showToast('画面共有はPCから行ってください');
+        emptyDesc.textContent = msg;
+        return;
+      }
+
       try {
         localStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
         video.srcObject = localStream;
@@ -510,6 +519,12 @@
         await copyInviteUrl();
       } catch (e) {
         console.error(e);
+        if (e.name === 'NotSupportedError' || e.name === 'TypeError') {
+          showToast('画面共有はPCから行ってください');
+          emptyDesc.textContent = 'お使いの環境では画面共有を開始できませんでした。PCのブラウザからご利用ください。';
+        } else if (e.name === 'NotAllowedError') {
+          showToast('画面共有がキャンセルされました');
+        }
       }
     }
 
