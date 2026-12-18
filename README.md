@@ -3,7 +3,7 @@
 Discordの通話などと併用を想定して開発した、**共有された画面へ直接ペンで書き込める**軽量Webツールです。  
 WebRTC（P2P）を使用しているため、映像や描画データはPC間で直接やり取りされ、サーバーには一切保存されません。
 
-**デモ / 公開URL:** `https://your-name.github.io/your-repo/`
+**デモ / 公開URL:** `https://yuuuuuka-9648.github.io/screen-draw/`
 
 ---
 
