@@ -6,7 +6,7 @@
   <!-- CSP: 許可したオリジン以外のスクリプト・通信をブロック -->
   <meta http-equiv="Content-Security-Policy" content="
     default-src 'self';
-    script-src 'self' 'unsafe-inline' https://unpkg.com;
+    script-src 'self' 'unsafe-inline';
     style-src 'self' 'unsafe-inline';
     connect-src 'self' https://0.peerjs.com wss://0.peerjs.com https://*.peerjs.com wss://*.peerjs.com;
     media-src 'self' blob:;
@@ -15,7 +15,6 @@
     base-uri 'self';
   " />
   <title>P2P Screen Draw (Secure) - 共有画面に直接ペンで書き込む</title>
-  <!-- 本番公開時は peerjs.min.js をダウンロードして ./peerjs.min.js として自前配置するのを推奨 -->
   <script src="./peerjs.min.js"></script>
   <style>
     :root {
@@ -207,7 +206,7 @@
     .peer-actions button { padding: 4px 8px; font-size: 11px; }
     #toast {
       position: fixed;
-      bottom: 24px;
+      top: 72px;
       left: 50%;
       transform: translateX(-50%);
       background: rgba(30, 31, 34, 0.95);
@@ -220,6 +219,8 @@
       pointer-events: none;
       transition: opacity 0.25s;
       z-index: 100;
+      max-width: 90vw;
+      text-align: center;
     }
     #toast.show { opacity: 1; }
     footer {
@@ -334,8 +335,16 @@
     const memberCountLabel = document.getElementById('memberCountLabel');
     const toastEl = document.getElementById('toast');
 
-    // --- 状態管理 ---
-    const peer = new Peer();
+    // --- PeerJS 初期化（Google STUNサーバー明示） ---
+    const peer = new Peer({
+      config: {
+        iceServers: [
+          { urls: 'stun:stun.l.google.com:19302' },
+          { urls: 'stun:stun1.l.google.com:19302' }
+        ]
+      }
+    });
+
     let myPeerId = null;
     let localStream = null;
     let isRoomLocked = false;
@@ -480,8 +489,8 @@
 
     peer.on('error', (err) => {
       console.error(err);
-      statusBadge.textContent = '接続エラー';
-      showToast('接続エラーが発生しました。URLを確認するか再読み込みしてください。');
+      statusBadge.textContent = `エラー: ${err.type}`;
+      showToast(`接続エラー (${err.type})`);
     });
 
     // メインボタンの挙動（ホスト：共有開始 ／ ゲスト：入室リクエスト）
@@ -494,7 +503,6 @@
     };
 
     // --- ホスト側処理 ---
-// --- ホスト側処理 ---
     async function startHosting() {
       // 画面共有（getDisplayMedia）に対応しているかチェック
       if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
@@ -791,6 +799,7 @@
       call.answer();
       call.on('stream', (remoteStream) => {
         video.srcObject = remoteStream;
+        video.play().catch(() => {});
         emptyState.style.display = 'none';
         stage.style.display = 'block';
         statusBadge.textContent = '視聴＆書き込み中';
