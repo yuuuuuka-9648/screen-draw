@@ -145,11 +145,18 @@
       border-radius: 8px;
       overflow: hidden;
       box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+      touch-action: none;
+    }
+    .viewport {
+      position: relative;
+      transform-origin: 0 0;
+      will-change: transform;
     }
     video {
       display: block;
       max-width: 100%;
       max-height: calc(100vh - 120px);
+      pointer-events: none;
     }
     canvas {
       position: absolute;
@@ -255,6 +262,7 @@
         <input id="fadeRange" type="range" min="1" max="11" step="1" value="2" />
       </label>
 
+      <button id="resetZoomBtn" class="secondary" style="display:none;" title="拡大率を100%に戻す">100% ↺</button>
       <button id="clearBtn" class="danger" title="全員の画面の線を一気に消す">全消し</button>
       <button id="membersBtn" class="secondary" style="display:none;">参加者 (0)</button>
       <button id="lockBtn" class="secondary" style="display:none;">入室受付中</button>
@@ -272,10 +280,12 @@
       <button id="primaryActionBtn" disabled>接続準備中...</button>
     </div>
 
-    <!-- 映像＋描画キャンバス -->
+    <!-- 映像＋描画キャンバス（viewportごと拡縮） -->
     <div id="stage" class="stage">
-      <video id="screenVideo" autoplay playsinline muted></video>
-      <canvas id="drawCanvas"></canvas>
+      <div id="viewport" class="viewport">
+        <video id="screenVideo" autoplay playsinline muted></video>
+        <canvas id="drawCanvas"></canvas>
+      </div>
     </div>
   </main>
 
@@ -300,11 +310,15 @@
 
   <script>
     // --- セキュリティ定数 ---
-    const MAX_GUESTS = 6;              // 最大同時接続ゲスト数
-    const MAX_STROKES = 3000;          // 画面上の最大ストローク保持数（メモリパンク防止）
-    const MAX_MSGS_PER_SEC = 100;      // ゲスト1人あたりの1秒間最大受信数（DoS防止）
+    const MAX_GUESTS = 6;
+    const MAX_STROKES = 3000;
+    const MAX_MSGS_PER_SEC = 100;
     const ALLOWED_COLORS = new Set(['#ff3b30', '#ffcc00', '#34c759', '#00c7be', '#ff2d55']);
     const FADE_MS = 1000;
+
+    // --- ズーム定数 ---
+    const MIN_ZOOM = 1;
+    const MAX_ZOOM = 5;
 
     const params = new URLSearchParams(location.search);
     const targetHostId = params.get('host');
@@ -322,9 +336,11 @@
     const lockBtn = document.getElementById('lockBtn');
     const membersBtn = document.getElementById('membersBtn');
     const clearBtn = document.getElementById('clearBtn');
+    const resetZoomBtn = document.getElementById('resetZoomBtn');
     const fadeRange = document.getElementById('fadeRange');
     const fadeVal = document.getElementById('fadeVal');
     const stage = document.getElementById('stage');
+    const viewport = document.getElementById('viewport');
     const video = document.getElementById('screenVideo');
     const canvas = document.getElementById('drawCanvas');
     const ctx = canvas.getContext('2d');
@@ -348,18 +364,57 @@
     let myPeerId = null;
     let localStream = null;
     let isRoomLocked = false;
-    let hostDataConn = null; // ゲスト側が保持するホストとの接続
+    let hostDataConn = null;
 
     // ホスト側の接続管理
-    const pendingGuests = new Map();   // peerId -> { conn, name }
-    const approvedGuests = new Map();  // peerId -> { conn, call, name, msgCount, windowStart }
-    const bannedPeers = new Set();     // キック・拒否したPeer ID
+    const pendingGuests = new Map();
+    const approvedGuests = new Map();
+    const bannedPeers = new Set();
 
     let currentColor = '#ff3b30';
-    let currentHoldMs = 2000; // null = ∞
+    let currentHoldMs = 2000;
+    const strokes = [];
+
+    // --- ズーム＆パン状態管理 ---
+    let zoom = 1;
+    let panX = 0;
+    let panY = 0;
+    const activePointers = new Map(); // pointerId -> { x, y }
     let isDrawing = false;
     let lastPos = null;
-    const strokes = [];
+    let prevPinch = null; // { dist, midX, midY }
+    let isPanningPC = false;
+    let lastPanPC = null;
+
+    function clampPan() {
+      const w = stage.clientWidth;
+      const h = stage.clientHeight;
+      const minX = w * (1 - zoom);
+      const minY = h * (1 - zoom);
+      panX = Math.min(0, Math.max(minX, panX));
+      panY = Math.min(0, Math.max(minY, panY));
+    }
+
+    function applyTransform() {
+      clampPan();
+      viewport.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`;
+      if (zoom > 1.01) {
+        resetZoomBtn.style.display = 'inline-block';
+        resetZoomBtn.textContent = `${Math.round(zoom * 100)}% ↺`;
+      } else {
+        resetZoomBtn.style.display = 'none';
+      }
+    }
+
+    function resetZoom() {
+      zoom = 1;
+      panX = 0;
+      panY = 0;
+      applyTransform();
+    }
+
+    resetZoomBtn.onclick = resetZoom;
+    window.addEventListener('resize', applyTransform);
 
     // --- ユーティリティ ---
     let toastTimer = null;
@@ -376,7 +431,6 @@
       return cleaned || 'ゲスト';
     }
 
-    // 受信した描画データの厳格なバリデーション
     function isValidDrawMessage(msg) {
       if (!msg || typeof msg !== 'object') return false;
       if (!msg.from || !msg.to) return false;
@@ -391,7 +445,6 @@
       return true;
     }
 
-    // 配列上限を守りつつストロークを追加
     function pushStroke(stroke) {
       strokes.push(stroke);
       if (strokes.length > MAX_STROKES) {
@@ -399,7 +452,6 @@
       }
     }
 
-    // レート制限チェック（ホスト側でゲストごとに判定）
     function checkRateLimit(guestInfo) {
       const now = Date.now();
       if (now - guestInfo.windowStart >= 1000) {
@@ -466,6 +518,7 @@
     video.addEventListener('loadedmetadata', () => {
       canvas.width = video.videoWidth || 1280;
       canvas.height = video.videoHeight || 720;
+      resetZoom();
     });
 
     // --- 初期化 ---
@@ -493,7 +546,6 @@
       showToast(`接続エラー (${err.type})`);
     });
 
-    // メインボタンの挙動（ホスト：共有開始 ／ ゲスト：入室リクエスト）
     primaryActionBtn.onclick = async () => {
       if (isGuest) {
         requestJoinAsGuest();
@@ -504,7 +556,6 @@
 
     // --- ホスト側処理 ---
     async function startHosting() {
-      // 画面共有（getDisplayMedia）に対応しているかチェック
       if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
         const msg = 'お使いのブラウザは画面共有に対応していません。画面共有はPCのブラウザから行ってください（視聴・書き込みはスマホでも可能です）。';
         showToast('画面共有はPCから行ってください');
@@ -522,6 +573,7 @@
         lockBtn.style.display = 'inline-block';
         membersBtn.style.display = 'inline-block';
         updateHostStatus();
+        resetZoom();
 
         localStream.getVideoTracks()[0].onended = stopSharing;
         await copyInviteUrl();
@@ -551,6 +603,7 @@
       bannedPeers.clear();
       strokes.length = 0;
       isRoomLocked = false;
+      resetZoom();
 
       stage.style.display = 'none';
       sidePanel.classList.remove('open');
@@ -579,7 +632,6 @@
       memberCountLabel.textContent = `${count} / ${MAX_GUESTS}`;
     }
 
-    // ホスト側：新規接続を受け入れたときの処理（この時点では映像を送らない）
     peer.on('connection', (conn) => {
       if (isGuest) return;
 
@@ -598,7 +650,6 @@
       conn.on('data', (msg) => {
         if (!msg || typeof msg !== 'object') return;
 
-        // 1. まだ承認されていない場合：joinリクエストのみ受け付ける
         if (!approvedGuests.has(conn.peer)) {
           if (msg.type === 'join' && !pendingGuests.has(conn.peer)) {
             const name = sanitizeName(msg.name);
@@ -611,12 +662,11 @@
           return;
         }
 
-        // 2. 承認済みゲストからのメッセージ処理（レート制限＆バリデーション）
         const guest = approvedGuests.get(conn.peer);
-        if (!checkRateLimit(guest)) return; // レート超過は無視
+        if (!checkRateLimit(guest)) return;
 
         if (msg.type === 'draw') {
-          if (!isValidDrawMessage(msg)) return; // 不正データは破棄
+          if (!isValidDrawMessage(msg)) return;
           pushStroke({ ...msg, createdAt: Date.now() });
           broadcastToApproved(msg, conn.peer);
         } else if (msg.type === 'clear') {
@@ -646,7 +696,6 @@
       }
       pendingGuests.delete(peerId);
 
-      // 承認通知と画面映像の配信を開始
       pending.conn.send({ type: 'approved' });
       const call = peer.call(peerId, localStream);
       approvedGuests.set(peerId, {
@@ -678,7 +727,7 @@
       if (!guest) return;
       approvedGuests.delete(peerId);
       bannedPeers.add(peerId);
-      if (guest.call) guest.call.close(); // 映像配信を即遮断
+      if (guest.call) guest.call.close();
       guest.conn.send({ type: 'rejected', reason: 'ホストによって退出させられました。' });
       setTimeout(() => guest.conn.close(), 200);
       updateHostStatus();
@@ -686,7 +735,6 @@
       showToast(`「${guest.name}」さんを退出させました`);
     }
 
-    // 参加者パネルの描画（XSS防止のためすべて createElement + textContent で構築）
     function renderMemberPanel() {
       pendingList.textContent = '';
       approvedList.textContent = '';
@@ -795,7 +843,7 @@
     }
 
     peer.on('call', (call) => {
-      if (!isGuest || call.peer !== targetHostId) return; // ホスト以外からの発信は無視
+      if (!isGuest || call.peer !== targetHostId) return;
       call.answer();
       call.on('stream', (remoteStream) => {
         video.srcObject = remoteStream;
@@ -804,6 +852,7 @@
         stage.style.display = 'block';
         statusBadge.textContent = '視聴＆書き込み中';
         statusBadge.className = 'badge live';
+        resetZoom();
       });
     });
 
@@ -824,7 +873,7 @@
       }
     }
 
-    // --- ポインター操作（マウス＆タッチ両対応） ---
+    // --- ポインター操作（1本指：描画 ／ 2本指：ピンチ拡縮＆移動 ／ 中ボタン：PC移動） ---
     function getNormalizedPos(e) {
       const rect = canvas.getBoundingClientRect();
       return {
@@ -833,29 +882,124 @@
       };
     }
 
+    function getPinchState() {
+      const pts = Array.from(activePointers.values());
+      const dx = pts[1].x - pts[0].x;
+      const dy = pts[1].y - pts[0].y;
+      const stageRect = stage.getBoundingClientRect();
+      return {
+        dist: Math.hypot(dx, dy) || 1,
+        midX: (pts[0].x + pts[1].x) / 2 - stageRect.left,
+        midY: (pts[0].y + pts[1].y) / 2 - stageRect.top
+      };
+    }
+
     canvas.addEventListener('pointerdown', (e) => {
-      isDrawing = true;
       canvas.setPointerCapture(e.pointerId);
-      lastPos = getNormalizedPos(e);
+
+      // PCの中ボタン（ホイール押し込み）ドラッグで画面移動
+      if (e.button === 1) {
+        e.preventDefault();
+        isPanningPC = true;
+        lastPanPC = { x: e.clientX, y: e.clientY };
+        return;
+      }
+
+      // 左クリックまたはタッチのみ受け付け
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (activePointers.size === 1) {
+        isDrawing = true;
+        lastPos = getNormalizedPos(e);
+      } else if (activePointers.size === 2) {
+        // 2本目の指が触れたら描画を止めてピンチズームに切り替え
+        isDrawing = false;
+        prevPinch = getPinchState();
+      } else {
+        isDrawing = false;
+      }
     });
 
     canvas.addEventListener('pointermove', (e) => {
-      if (!isDrawing) return;
-      const currentPos = getNormalizedPos(e);
-      const msg = {
-        type: 'draw',
-        from: lastPos,
-        to: currentPos,
-        color: currentColor,
-        holdMs: currentHoldMs
-      };
-      pushStroke({ ...msg, createdAt: Date.now() });
-      sendToPeers(msg);
-      lastPos = currentPos;
+      if (isPanningPC && lastPanPC) {
+        panX += e.clientX - lastPanPC.x;
+        panY += e.clientY - lastPanPC.y;
+        lastPanPC = { x: e.clientX, y: e.clientY };
+        applyTransform();
+        return;
+      }
+
+      if (!activePointers.has(e.pointerId)) return;
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (activePointers.size === 2) {
+        const curr = getPinchState();
+        if (prevPinch) {
+          const scaleFactor = curr.dist / prevPinch.dist;
+          const newZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom * scaleFactor));
+
+          // ピンチの中心を軸に拡縮しつつ、2本指の移動に追従させる
+          const contentX = (prevPinch.midX - panX) / zoom;
+          const contentY = (prevPinch.midY - panY) / zoom;
+          zoom = newZoom;
+          panX = curr.midX - contentX * zoom;
+          panY = curr.midY - contentY * zoom;
+          applyTransform();
+        }
+        prevPinch = curr;
+        return;
+      }
+
+      if (activePointers.size === 1 && isDrawing) {
+        const currentPos = getNormalizedPos(e);
+        const msg = {
+          type: 'draw',
+          from: lastPos,
+          to: currentPos,
+          color: currentColor,
+          holdMs: currentHoldMs
+        };
+        pushStroke({ ...msg, createdAt: Date.now() });
+        sendToPeers(msg);
+        lastPos = currentPos;
+      }
     });
 
-    canvas.addEventListener('pointerup', () => { isDrawing = false; });
-    canvas.addEventListener('pointercancel', () => { isDrawing = false; });
+    function handlePointerEnd(e) {
+      if (e.button === 1) {
+        isPanningPC = false;
+        lastPanPC = null;
+      }
+      activePointers.delete(e.pointerId);
+      if (activePointers.size < 2) {
+        prevPinch = null;
+      }
+      // ピンチ終了後に残った1本指で意図しない線が描かれないよう常にfalseに戻す
+      isDrawing = false;
+    }
+
+    canvas.addEventListener('pointerup', handlePointerEnd);
+    canvas.addEventListener('pointercancel', handlePointerEnd);
+
+    // --- PCマウスホイール：カーソル位置を中心に拡縮 ---
+    stage.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const stageRect = stage.getBoundingClientRect();
+      const mouseX = e.clientX - stageRect.left;
+      const mouseY = e.clientY - stageRect.top;
+
+      const zoomFactor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+      const newZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom * zoomFactor));
+
+      const contentX = (mouseX - panX) / zoom;
+      const contentY = (mouseY - panY) / zoom;
+      zoom = newZoom;
+      panX = mouseX - contentX * zoom;
+      panY = mouseY - contentY * zoom;
+      applyTransform();
+    }, { passive: false });
 
     // --- フェードアウト描画ループ ---
     function renderLoop() {
