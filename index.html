@@ -1,1050 +1,772 @@
 <!DOCTYPE html>
 <html lang="ja">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <!-- CSP: 許可したオリジン以外のスクリプト・通信をブロック -->
-  <meta http-equiv="Content-Security-Policy" content="
-    default-src 'self';
-    script-src 'self' 'unsafe-inline';
-    style-src 'self' 'unsafe-inline';
-    connect-src 'self' https://0.peerjs.com wss://0.peerjs.com https://*.peerjs.com wss://*.peerjs.com;
-    media-src 'self' blob:;
-    img-src 'self' data:;
-    object-src 'none';
-    base-uri 'self';
-  " />
-  <title>P2P Screen Draw (Secure) - 共有画面に直接ペンで書き込む</title>
-  <script src="./peerjs.min.js"></script>
-  <style>
-    :root {
-      --bg: #18191c;
-      --panel: #23252a;
-      --panel-light: #2b2d31;
-      --accent: #5865f2;
-      --accent-hover: #4752c4;
-      --success: #23a55a;
-      --success-hover: #1a7f44;
-      --danger: #da373c;
-      --danger-hover: #a12828;
-      --warn: #f0b232;
-      --text: #f2f3f5;
-      --muted: #949ba4;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: var(--bg);
-      color: var(--text);
-      display: flex;
-      flex-direction: column;
-      min-height: 100vh;
-    }
-    header {
-      background: var(--panel);
-      padding: 10px 16px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      flex-wrap: wrap;
-      border-bottom: 1px solid #2f3136;
-    }
-    .brand { font-weight: 700; font-size: 15px; display: flex; align-items: center; gap: 8px; }
-    .badge {
-      font-size: 12px;
-      padding: 3px 8px;
-      border-radius: 12px;
-      background: #2f3136;
-      color: var(--muted);
-    }
-    .badge.live { background: rgba(35, 165, 90, 0.2); color: #23a55a; }
-    .badge.locked { background: rgba(240, 178, 50, 0.2); color: var(--warn); }
-    .toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    button {
-      background: var(--accent);
-      color: #fff;
-      border: none;
-      padding: 7px 12px;
-      border-radius: 6px;
-      font-size: 13px;
-      font-weight: 600;
-      cursor: pointer;
-      transition: background 0.15s;
-    }
-    button:hover { background: var(--accent-hover); }
-    button.secondary { background: #383a40; }
-    button.secondary:hover { background: #4e5058; }
-    button.success { background: var(--success); }
-    button.success:hover { background: var(--success-hover); }
-    button.danger { background: var(--danger); }
-    button.danger:hover { background: var(--danger-hover); }
-    button.warn { background: #9c7015; }
-    button.warn:hover { background: #b88419; }
-    button:disabled { opacity: 0.5; cursor: not-allowed; }
-    input[type="text"] {
-      background: #1e1f22;
-      color: #fff;
-      border: 1px solid #383a40;
-      padding: 8px 12px;
-      border-radius: 6px;
-      font-size: 14px;
-      width: 100%;
-      margin-bottom: 14px;
-    }
-    .colors { display: flex; align-items: center; gap: 6px; }
-    .color-btn {
-      width: 22px;
-      height: 22px;
-      border-radius: 50%;
-      padding: 0;
-      border: 2px solid transparent;
-    }
-    .color-btn.active { border-color: #fff; transform: scale(1.15); }
-    .fade-control {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 12px;
-      color: var(--muted);
-      background: var(--panel-light);
-      padding: 5px 10px;
-      border-radius: 6px;
-    }
-    .fade-control input[type="range"] {
-      width: 85px;
-      accent-color: var(--accent);
-      cursor: pointer;
-    }
-    main {
-      flex: 1;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 16px;
-      position: relative;
-    }
-    .empty-state {
-      text-align: center;
-      max-width: 440px;
-      width: 100%;
-      background: var(--panel);
-      padding: 32px 24px;
-      border-radius: 12px;
-      border: 1px solid #2f3136;
-    }
-    .empty-state h1 { font-size: 20px; margin: 0 0 10px; }
-    .empty-state p { font-size: 14px; color: var(--muted); line-height: 1.6; margin: 0 0 20px; }
-    .stage {
-      position: relative;
-      display: none;
-      max-width: 100%;
-      max-height: calc(100vh - 120px);
-      background: #000;
-      border-radius: 8px;
-      overflow: hidden;
-      box-shadow: 0 8px 24px rgba(0,0,0,0.4);
-      touch-action: none;
-    }
-    .viewport {
-      position: relative;
-      transform-origin: 0 0;
-      will-change: transform;
-    }
-    video {
-      display: block;
-      max-width: 100%;
-      max-height: calc(100vh - 120px);
-      pointer-events: none;
-    }
-    canvas {
-      position: absolute;
-      inset: 0;
-      width: 100%;
-      height: 100%;
-      cursor: crosshair;
-      touch-action: none;
-    }
-    /* ホスト用：承認待ち＆参加者管理パネル */
-    .side-panel {
-      position: fixed;
-      top: 64px;
-      right: 16px;
-      width: 280px;
-      max-height: calc(100vh - 100px);
-      overflow-y: auto;
-      background: var(--panel);
-      border: 1px solid #383a40;
-      border-radius: 10px;
-      padding: 12px;
-      box-shadow: 0 8px 24px rgba(0,0,0,0.5);
-      z-index: 50;
-      display: none;
-    }
-    .side-panel.open { display: block; }
-    .panel-title {
-      font-size: 12px;
-      font-weight: 700;
-      color: var(--muted);
-      text-transform: uppercase;
-      margin: 0 0 8px;
-      display: flex;
-      justify-content: space-between;
-    }
-    .peer-item {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      background: var(--panel-light);
-      padding: 8px 10px;
-      border-radius: 6px;
-      margin-bottom: 6px;
-      font-size: 13px;
-    }
-    .peer-name {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      flex: 1;
-    }
-    .peer-actions { display: flex; gap: 4px; }
-    .peer-actions button { padding: 4px 8px; font-size: 11px; }
-    #toast {
-      position: fixed;
-      top: 72px;
-      left: 50%;
-      transform: translateX(-50%);
-      background: rgba(30, 31, 34, 0.95);
-      border: 1px solid #4e5058;
-      color: #fff;
-      padding: 10px 18px;
-      border-radius: 8px;
-      font-size: 13px;
-      opacity: 0;
-      pointer-events: none;
-      transition: opacity 0.25s;
-      z-index: 100;
-      max-width: 90vw;
-      text-align: center;
-    }
-    #toast.show { opacity: 1; }
-    footer {
-      text-align: center;
-      padding: 8px 16px;
-      font-size: 11px;
-      color: var(--muted);
-      border-top: 1px solid #23252a;
-      line-height: 1.5;
-    }
-  </style>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="referrer" content="no-referrer" />
+<meta http-equiv="Content-Security-Policy" content="
+  default-src 'none';
+  script-src 'self' 'unsafe-inline';
+  style-src 'self' 'unsafe-inline';
+  connect-src https://0.peerjs.com wss://0.peerjs.com;
+  media-src blob:;
+  img-src 'self' data:;
+  object-src 'none';
+  base-uri 'none';
+  form-action 'none';
+" />
+<title>P2P Screen Draw - 共有画面に直接ペンで書き込む</title>
+<script src="./peerjs.min.js"></script>
+<style>
+  :root {
+    --bg: #18191c; --panel: #23252a; --panel-2: #2b2d31; --line: #383a40;
+    --accent: #5865f2; --accent-h: #4752c4; --ok: #23a55a; --ok-h: #1a7f44;
+    --ng: #da373c; --ng-h: #a12828; --warn: #f0b232;
+    --text: #f2f3f5; --muted: #949ba4;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    margin: 0; min-height: 100vh; display: flex; flex-direction: column;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg); color: var(--text);
+  }
+  header {
+    background: var(--panel); padding: 10px 16px; border-bottom: 1px solid #2f3136;
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+  }
+  .brand { font-weight: 700; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+  .badge { font-size: 12px; padding: 3px 8px; border-radius: 12px; background: #2f3136; color: var(--muted); }
+  .badge.live { background: rgba(35,165,90,.2); color: var(--ok); }
+  .badge.locked { background: rgba(240,178,50,.2); color: var(--warn); }
+  .toolbar, .colors { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .colors { gap: 6px; flex-wrap: nowrap; }
+  button {
+    background: var(--accent); color: #fff; border: 0; border-radius: 6px;
+    padding: 7px 12px; font-size: 13px; font-weight: 600; cursor: pointer; transition: background .15s;
+  }
+  button:hover { background: var(--accent-h); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  button.secondary { background: #383a40; } button.secondary:hover { background: #4e5058; }
+  button.success { background: var(--ok); } button.success:hover { background: var(--ok-h); }
+  button.danger { background: var(--ng); } button.danger:hover { background: var(--ng-h); }
+  button.warn { background: #9c7015; } button.warn:hover { background: #b88419; }
+  .color-btn { width: 22px; height: 22px; padding: 0; border-radius: 50%; border: 2px solid transparent; }
+  .color-btn.active { border-color: #fff; transform: scale(1.15); }
+  .fade-control {
+    display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted);
+    background: var(--panel-2); padding: 5px 10px; border-radius: 6px;
+  }
+  .fade-control strong { color: #fff; min-width: 34px; text-align: right; }
+  .fade-control input { width: 85px; accent-color: var(--accent); cursor: pointer; }
+  input[type="text"] {
+    width: 100%; margin-bottom: 14px; padding: 8px 12px; font-size: 14px;
+    background: #1e1f22; color: #fff; border: 1px solid var(--line); border-radius: 6px;
+  }
+  main { flex: 1; display: flex; align-items: center; justify-content: center; padding: 16px; }
+  .empty-state {
+    width: 100%; max-width: 440px; text-align: center; padding: 32px 24px;
+    background: var(--panel); border: 1px solid #2f3136; border-radius: 12px;
+  }
+  .empty-state h1 { font-size: 20px; margin: 0 0 10px; }
+  .empty-state p { font-size: 14px; line-height: 1.6; color: var(--muted); margin: 0 0 20px; }
+  .stage {
+    position: relative; max-width: 100%; max-height: calc(100vh - 120px);
+    background: #000; border-radius: 8px; overflow: hidden; touch-action: none;
+    box-shadow: 0 8px 24px rgba(0,0,0,.4);
+  }
+  .viewport { position: relative; transform-origin: 0 0; will-change: transform; }
+  video { display: block; max-width: 100%; max-height: calc(100vh - 120px); pointer-events: none; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
+  .side-panel {
+    position: fixed; top: 64px; right: 16px; z-index: 50; width: 280px;
+    max-height: calc(100vh - 100px); overflow-y: auto; padding: 12px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    box-shadow: 0 8px 24px rgba(0,0,0,.5);
+  }
+  .panel-title {
+    display: flex; justify-content: space-between; margin: 0 0 8px;
+    font-size: 12px; font-weight: 700; color: var(--muted);
+  }
+  .peer-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    background: var(--panel-2); padding: 8px 10px; border-radius: 6px; margin-bottom: 6px; font-size: 13px;
+  }
+  .peer-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .peer-id { color: var(--muted); font-size: 11px; margin-left: 4px; }
+  .peer-actions { display: flex; gap: 4px; }
+  .peer-item button { padding: 4px 8px; font-size: 11px; }
+  .none { font-size: 12px; color: var(--muted); }
+  #toast {
+    position: fixed; top: 72px; left: 50%; transform: translateX(-50%); z-index: 100;
+    max-width: 90vw; padding: 10px 18px; text-align: center; font-size: 13px;
+    background: rgba(30,31,34,.95); border: 1px solid #4e5058; border-radius: 8px;
+    opacity: 0; pointer-events: none; transition: opacity .25s;
+  }
+  #toast.show { opacity: 1; }
+  footer {
+    padding: 8px 16px; text-align: center; font-size: 11px; line-height: 1.5;
+    color: var(--muted); border-top: 1px solid var(--panel);
+  }
+</style>
 </head>
 <body>
 
-  <header>
-    <div class="brand">
-      P2P Screen Draw
-      <span id="statusBadge" class="badge">接続準備中...</span>
+<header>
+  <div class="brand">P2P Screen Draw <span id="statusBadge" class="badge">接続準備中...</span></div>
+  <div class="toolbar">
+    <div class="colors" id="colors" title="ペンの色"></div>
+    <label class="fade-control" title="線が消えるまでの時間（右端で消さない）">
+      <span>消える時間: <strong id="fadeVal">2秒</strong></span>
+      <input id="fadeRange" type="range" min="1" max="11" step="1" value="2" />
+    </label>
+    <button id="resetZoomBtn" class="secondary" hidden title="拡大率を100%に戻す">100%</button>
+    <button id="clearBtn" class="danger" title="全員の画面の線を消す">全消し</button>
+    <button id="membersBtn" class="secondary" hidden>参加者 (0)</button>
+    <button id="lockBtn" class="secondary" hidden>入室受付中</button>
+    <button id="copyUrlBtn" class="secondary" hidden>招待URLをコピー</button>
+    <button id="stopBtn" class="secondary" hidden>共有を終了</button>
+  </div>
+</header>
+
+<main>
+  <div id="emptyState" class="empty-state">
+    <h1 id="emptyTitle">共有画面にペンで書き込もう</h1>
+    <p id="emptyDesc">画面共有を始めると招待URLが自動でコピーされます。入室できるのは、ホストが承認した相手だけです。</p>
+    <input id="guestNameInput" type="text" maxlength="20" placeholder="表示名（例: たろう）" hidden />
+    <button id="primaryActionBtn" disabled>接続準備中...</button>
+  </div>
+
+  <div id="stage" class="stage" hidden>
+    <div id="viewport" class="viewport">
+      <video id="screenVideo" autoplay playsinline muted></video>
+      <canvas id="drawCanvas"></canvas>
     </div>
+  </div>
+</main>
 
-    <div class="toolbar">
-      <div class="colors" title="ペンの色">
-        <button class="color-btn active" data-color="#ff3b30" style="background:#ff3b30"></button>
-        <button class="color-btn" data-color="#ffcc00" style="background:#ffcc00"></button>
-        <button class="color-btn" data-color="#34c759" style="background:#34c759"></button>
-        <button class="color-btn" data-color="#00c7be" style="background:#00c7be"></button>
-        <button class="color-btn" data-color="#ff2d55" style="background:#ff2d55"></button>
-      </div>
+<aside id="sidePanel" class="side-panel" hidden>
+  <div id="pendingSection" hidden style="margin-bottom:14px">
+    <div class="panel-title"><span>承認待ち</span></div>
+    <div id="pendingList"></div>
+  </div>
+  <div class="panel-title"><span>参加中</span><span id="memberCount"></span></div>
+  <div id="approvedList"></div>
+</aside>
 
-      <label class="fade-control" title="線が消えるまでの時間（右端で消さない）">
-        <span>消える時間: <strong id="fadeVal" style="color:#fff; display:inline-block; min-width:34px; text-align:right;">2秒</strong></span>
-        <input id="fadeRange" type="range" min="1" max="11" step="1" value="2" />
-      </label>
+<div id="toast" role="status"></div>
 
-      <button id="resetZoomBtn" class="secondary" style="display:none;" title="拡大率を100%に戻す">100% ↺</button>
-      <button id="clearBtn" class="danger" title="全員の画面の線を一気に消す">全消し</button>
-      <button id="membersBtn" class="secondary" style="display:none;">参加者 (0)</button>
-      <button id="lockBtn" class="secondary" style="display:none;">入室受付中</button>
-      <button id="copyUrlBtn" class="secondary" style="display:none;">招待URLをコピー</button>
-      <button id="stopBtn" class="secondary" style="display:none;">共有を終了</button>
-    </div>
-  </header>
+<footer>
+  映像と描画データはWebRTCでブラウザ間を直接やり取りし、サーバーには保存されません（接続の仲介にPeerJSの公開サーバーとGoogleのSTUNを使います）。<br />
+  P2P通信の仕様上、接続相手にIPアドレスが知られる場合があります。信頼できる相手にだけ招待URLを渡してください。
+</footer>
 
-  <main>
-    <!-- 初期画面（ホスト用／ゲスト入室リクエスト用） -->
-    <div id="emptyState" class="empty-state">
-      <h1 id="emptyTitle">共有画面にペンで書き込もう</h1>
-      <p id="emptyDesc">画面共有を始めると招待URLが自動でコピーされます。参加者はホストが承認した相手のみ入室できます。</p>
-      <input id="guestNameInput" type="text" maxlength="20" placeholder="表示名（例: たろう）" style="display:none;" />
-      <button id="primaryActionBtn" disabled>接続準備中...</button>
-    </div>
+<script>
+'use strict';
 
-    <!-- 映像＋描画キャンバス（viewportごと拡縮） -->
-    <div id="stage" class="stage">
-      <div id="viewport" class="viewport">
-        <video id="screenVideo" autoplay playsinline muted></video>
-        <canvas id="drawCanvas"></canvas>
-      </div>
-    </div>
-  </main>
+const CONFIG = {
+  maxGuests: 6,
+  maxPending: 10,        // 未承認接続の同時上限（枠の占有・負荷対策）
+  joinTimeoutMs: 30000,  // 接続後このまま join を送らない相手は切断
+  maxStrokes: 3000,
+  maxMsgsPerSec: 100,
+  fadeMs: 1000,
+  holdMinMs: 1000,
+  holdMaxMs: 10000,
+  nameMax: 20,
+  minZoom: 1,
+  maxZoom: 5,
+  smoothing: 0.45,       // 手ブレ補正のEMA係数（小さいほど滑らか、1で補正なし）
+  minDrawDist: 0.002,    // 正規化座標でのこれ未満の移動は無視
+  colors: ['#ff3b30', '#ffcc00', '#34c759', '#00c7be', '#ff2d55'],
+};
+const COLOR_SET = new Set(CONFIG.colors);
+const HOST_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
-  <!-- ホスト用：承認待ち＆参加者管理パネル -->
-  <aside id="sidePanel" class="side-panel">
-    <div id="pendingSection" style="display:none; margin-bottom: 14px;">
-      <div class="panel-title"><span>承認待ちリクエスト</span></div>
-      <div id="pendingList"></div>
-    </div>
-    <div>
-      <div class="panel-title"><span>参加中のメンバー</span><span id="memberCountLabel">0 / 6</span></div>
-      <div id="approvedList"></div>
-    </div>
-  </aside>
+const $ = (id) => document.getElementById(id);
+const el = Object.fromEntries(
+  ['statusBadge', 'emptyState', 'emptyTitle', 'emptyDesc', 'guestNameInput', 'primaryActionBtn',
+   'copyUrlBtn', 'stopBtn', 'lockBtn', 'membersBtn', 'clearBtn', 'resetZoomBtn', 'fadeRange', 'fadeVal',
+   'colors', 'stage', 'viewport', 'screenVideo', 'drawCanvas', 'sidePanel', 'pendingSection',
+   'pendingList', 'approvedList', 'memberCount', 'toast'].map((id) => [id, $(id)])
+);
+const video = el.screenVideo;
+const canvas = el.drawCanvas;
+const ctx = canvas.getContext('2d');
 
-  <div id="toast"></div>
+const hostParam = new URLSearchParams(location.search).get('host');
+const isGuest = hostParam !== null;
+const hostId = isGuest && HOST_ID_RE.test(hostParam) ? hostParam : null;
 
-  <footer>
-    ※映像・描画データはP2P（WebRTC）でブラウザ間を直接通信し、サーバーには一切保存されません。<br />
-    ※P2P通信の仕様上、接続相手にIPアドレスが通知される場合があります。信頼できる相手（Discordのフレンド等）にのみURLを共有してください。
-  </footer>
+// ---------- 共通ユーティリティ ----------
+let toastTimer;
+function toast(text) {
+  el.toast.textContent = text;
+  el.toast.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.toast.classList.remove('show'), 3500);
+}
 
-  <script>
-    // --- セキュリティ定数 ---
-    const MAX_GUESTS = 6;
-    const MAX_STROKES = 3000;
-    const MAX_MSGS_PER_SEC = 100;
-    const ALLOWED_COLORS = new Set(['#ff3b30', '#ffcc00', '#34c759', '#00c7be', '#ff2d55']);
-    const FADE_MS = 1000;
+function setStatus(text, kind = '') {
+  el.statusBadge.textContent = text;
+  el.statusBadge.className = kind ? `badge ${kind}` : 'badge';
+}
 
-    // --- ズーム＆手ブレ補正定数（固定値） ---
-    const MIN_ZOOM = 1;
-    const MAX_ZOOM = 5;
-    const SMOOTHING = 0.45;      // 遅延を感じない程度の滑らかさ（0.1=強〜1.0=なし）
-    const MIN_DRAW_DIST = 0.002; // 細かい手の震えを間引く最小移動距離
+// 制御文字・不可視文字・双方向制御文字を除去（表示名のなりすまし対策）
+const INVISIBLE_RE = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g;
+function sanitizeName(raw) {
+  if (typeof raw !== 'string') return 'ゲスト';
+  const name = [...raw.replace(INVISIBLE_RE, '').trim()].slice(0, CONFIG.nameMax).join('');
+  return name || 'ゲスト';
+}
 
-    const params = new URLSearchParams(location.search);
-    const targetHostId = params.get('host');
-    const isGuest = !!targetHostId;
+const isUnit = (n) => Number.isFinite(n) && n >= 0 && n <= 1;
+const isPoint = (p) => !!p && typeof p === 'object' && isUnit(p.x) && isUnit(p.y);
 
-    // --- DOM要素 ---
-    const statusBadge = document.getElementById('statusBadge');
-    const emptyState = document.getElementById('emptyState');
-    const emptyTitle = document.getElementById('emptyTitle');
-    const emptyDesc = document.getElementById('emptyDesc');
-    const guestNameInput = document.getElementById('guestNameInput');
-    const primaryActionBtn = document.getElementById('primaryActionBtn');
-    const copyUrlBtn = document.getElementById('copyUrlBtn');
-    const stopBtn = document.getElementById('stopBtn');
-    const lockBtn = document.getElementById('lockBtn');
-    const membersBtn = document.getElementById('membersBtn');
-    const clearBtn = document.getElementById('clearBtn');
-    const resetZoomBtn = document.getElementById('resetZoomBtn');
-    const fadeRange = document.getElementById('fadeRange');
-    const fadeVal = document.getElementById('fadeVal');
-    const stage = document.getElementById('stage');
-    const viewport = document.getElementById('viewport');
-    const video = document.getElementById('screenVideo');
-    const canvas = document.getElementById('drawCanvas');
-    const ctx = canvas.getContext('2d');
-    const sidePanel = document.getElementById('sidePanel');
-    const pendingSection = document.getElementById('pendingSection');
-    const pendingList = document.getElementById('pendingList');
-    const approvedList = document.getElementById('approvedList');
-    const memberCountLabel = document.getElementById('memberCountLabel');
-    const toastEl = document.getElementById('toast');
+// 検証済みの値だけで描画メッセージを作り直す。未知のフィールドは転送しない。
+function parseDraw(msg) {
+  if (!isPoint(msg.from) || !isPoint(msg.to) || !COLOR_SET.has(msg.color)) return null;
+  const hold = msg.holdMs;
+  const holdOk = hold === null ||
+    (Number.isFinite(hold) && hold >= CONFIG.holdMinMs && hold <= CONFIG.holdMaxMs);
+  if (!holdOk) return null;
+  return {
+    type: 'draw',
+    from: { x: msg.from.x, y: msg.from.y },
+    to: { x: msg.to.x, y: msg.to.y },
+    color: msg.color,
+    holdMs: hold,
+  };
+}
 
-    // --- PeerJS 初期化（Google STUNサーバー明示） ---
-    const peer = new Peer({
-      config: {
-        iceServers: [
-          { urls: 'stun:stun.l.google.com:19302' },
-          { urls: 'stun:stun1.l.google.com:19302' }
-        ]
+function allowMessage(guest) {
+  const now = performance.now();
+  if (now - guest.windowStart >= 1000) {
+    guest.windowStart = now;
+    guest.count = 0;
+  }
+  return ++guest.count <= CONFIG.maxMsgsPerSec;
+}
+
+// ---------- 描画データ ----------
+const strokes = [];
+let penColor = CONFIG.colors[0];
+let holdMs = 2000;
+
+function addStroke(draw) {
+  strokes.push({ ...draw, createdAt: performance.now() });
+  if (strokes.length > CONFIG.maxStrokes) strokes.splice(0, strokes.length - CONFIG.maxStrokes);
+}
+
+function render() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  const now = performance.now();
+  ctx.lineWidth = Math.max(4, canvas.width * 0.0045);
+  ctx.lineCap = 'round';
+
+  let kept = 0;
+  for (const s of strokes) {
+    let alpha = 1;
+    if (s.holdMs !== null) {
+      const age = now - s.createdAt;
+      if (age > s.holdMs + CONFIG.fadeMs) continue; // 期限切れは配列から落とす
+      if (age > s.holdMs) alpha = 1 - (age - s.holdMs) / CONFIG.fadeMs;
+    }
+    strokes[kept++] = s;
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = s.color;
+    ctx.beginPath();
+    ctx.moveTo(s.from.x * canvas.width, s.from.y * canvas.height);
+    ctx.lineTo(s.to.x * canvas.width, s.to.y * canvas.height);
+    ctx.stroke();
+  }
+  strokes.length = kept;
+  ctx.globalAlpha = 1;
+  requestAnimationFrame(render);
+}
+render();
+
+// ---------- ツールバー ----------
+CONFIG.colors.forEach((color, i) => {
+  const btn = document.createElement('button');
+  btn.className = 'color-btn' + (i === 0 ? ' active' : '');
+  btn.style.background = color;
+  btn.setAttribute('aria-label', `ペンの色 ${color}`);
+  btn.onclick = () => {
+    el.colors.querySelector('.active')?.classList.remove('active');
+    btn.classList.add('active');
+    penColor = color;
+  };
+  el.colors.appendChild(btn);
+});
+
+el.fadeRange.addEventListener('input', () => {
+  const v = Number(el.fadeRange.value);
+  holdMs = v >= 11 ? null : v * 1000;
+  el.fadeVal.textContent = v >= 11 ? '∞' : `${v}秒`;
+});
+
+el.clearBtn.onclick = () => {
+  strokes.length = 0;
+  send({ type: 'clear' });
+  toast('画面の線をすべて消しました');
+};
+el.membersBtn.onclick = () => { el.sidePanel.hidden = !el.sidePanel.hidden; };
+
+// ---------- ズーム・パン ----------
+let zoom = 1, panX = 0, panY = 0;
+
+function applyView() {
+  const { clientWidth: w, clientHeight: h } = el.stage;
+  panX = Math.min(0, Math.max(w * (1 - zoom), panX));
+  panY = Math.min(0, Math.max(h * (1 - zoom), panY));
+  el.viewport.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`;
+  el.resetZoomBtn.hidden = zoom <= 1.01;
+  el.resetZoomBtn.textContent = `${Math.round(zoom * 100)}% 戻す`;
+}
+
+// コンテンツ上の点 (cx, cy) が画面上の (sx, sy) に来るよう倍率を変える
+function zoomAround(newZoom, sx, sy, cx, cy) {
+  zoom = Math.min(CONFIG.maxZoom, Math.max(CONFIG.minZoom, newZoom));
+  panX = sx - cx * zoom;
+  panY = sy - cy * zoom;
+  applyView();
+}
+
+function resetView() { zoom = 1; panX = panY = 0; applyView(); }
+
+el.resetZoomBtn.onclick = resetView;
+window.addEventListener('resize', applyView);
+video.addEventListener('loadedmetadata', () => {
+  canvas.width = video.videoWidth || 1280;
+  canvas.height = video.videoHeight || 720;
+  resetView();
+});
+
+el.stage.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const r = el.stage.getBoundingClientRect();
+  const sx = e.clientX - r.left, sy = e.clientY - r.top;
+  const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+  zoomAround(zoom * factor, sx, sy, (sx - panX) / zoom, (sy - panY) / zoom);
+}, { passive: false });
+
+// ---------- ポインター操作（1本指=描画 / 2本指=ピンチ / 中ボタン=PCでパン） ----------
+const pointers = new Map();
+let drawing = false;
+let lastPos = null;
+let pinch = null;
+let panning = null;
+
+function normalizedPos(e) {
+  const r = canvas.getBoundingClientRect(); // transform 適用後の矩形なのでズーム中も正しい
+  const clamp01 = (v) => Math.min(1, Math.max(0, v));
+  return { x: clamp01((e.clientX - r.left) / r.width), y: clamp01((e.clientY - r.top) / r.height) };
+}
+
+function pinchState() {
+  const [a, b] = [...pointers.values()];
+  const r = el.stage.getBoundingClientRect();
+  return {
+    dist: Math.hypot(b.x - a.x, b.y - a.y) || 1,
+    midX: (a.x + b.x) / 2 - r.left,
+    midY: (a.y + b.y) / 2 - r.top,
+  };
+}
+
+canvas.addEventListener('pointerdown', (e) => {
+  canvas.setPointerCapture(e.pointerId);
+  if (e.button === 1) {
+    e.preventDefault();
+    panning = { x: e.clientX, y: e.clientY };
+    return;
+  }
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  drawing = pointers.size === 1;
+  if (drawing) lastPos = normalizedPos(e);
+  pinch = pointers.size === 2 ? pinchState() : null;
+});
+
+canvas.addEventListener('pointermove', (e) => {
+  if (panning) {
+    panX += e.clientX - panning.x;
+    panY += e.clientY - panning.y;
+    panning = { x: e.clientX, y: e.clientY };
+    applyView();
+    return;
+  }
+  if (!pointers.has(e.pointerId)) return;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+  if (pointers.size === 2 && pinch) {
+    const now = pinchState();
+    zoomAround(zoom * (now.dist / pinch.dist), now.midX, now.midY,
+      (pinch.midX - panX) / zoom, (pinch.midY - panY) / zoom);
+    pinch = now;
+    return;
+  }
+  if (!drawing) return;
+
+  const raw = normalizedPos(e);
+  const to = {
+    x: lastPos.x + (raw.x - lastPos.x) * CONFIG.smoothing,
+    y: lastPos.y + (raw.y - lastPos.y) * CONFIG.smoothing,
+  };
+  if (Math.hypot(to.x - lastPos.x, to.y - lastPos.y) < CONFIG.minDrawDist / zoom) return;
+
+  const draw = { type: 'draw', from: lastPos, to, color: penColor, holdMs };
+  addStroke(draw);
+  send(draw);
+  lastPos = to;
+});
+
+function endPointer(e) {
+  if (e.button === 1) panning = null;
+  pointers.delete(e.pointerId);
+  if (pointers.size < 2) pinch = null;
+  drawing = false;
+}
+canvas.addEventListener('pointerup', endPointer);
+canvas.addEventListener('pointercancel', endPointer);
+
+// ---------- PeerJS ----------
+const peer = new Peer({
+  debug: 0,
+  config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }] },
+});
+let myId = null;
+
+peer.on('open', (id) => {
+  myId = id;
+  el.primaryActionBtn.disabled = !!(isGuest && !hostId);
+  if (isGuest) {
+    setStatus('入室前（ゲスト）');
+    el.primaryActionBtn.textContent = 'ホストに入室リクエストを送る';
+  } else {
+    setStatus('待機中（ホスト）');
+    el.primaryActionBtn.textContent = '画面共有を開始してURLをコピー';
+  }
+});
+
+peer.on('error', (err) => {
+  console.error(err);
+  const text = err.type === 'peer-unavailable' ? 'ホストが見つかりません。URLを確認してください。' : `接続エラー (${err.type})`;
+  setStatus(`エラー: ${err.type}`);
+  toast(text);
+});
+
+el.primaryActionBtn.onclick = () => (isGuest ? joinRoom() : startHosting());
+
+// 自分の描画をホスト→全員 / ゲスト→ホスト へ送る
+function send(data) {
+  if (isGuest) {
+    if (hostConn?.open) hostConn.send(data);
+  } else {
+    broadcast(data);
+  }
+}
+
+// ---------- ホスト ----------
+const guests = new Map(); // peerId -> { conn, name, approved, call, count, windowStart, joinTimer }
+const banned = new Set();
+let localStream = null;
+let locked = false;
+
+const guestList = (approved) => [...guests.entries()].filter(([, g]) => g.approved === approved && g.name !== null);
+const approvedCount = () => [...guests.values()].filter((g) => g.approved).length;
+
+function broadcast(data, exceptId = null) {
+  for (const [id, g] of guests) {
+    if (g.approved && id !== exceptId && g.conn.open) g.conn.send(data);
+  }
+}
+
+function setHostUi(sharing) {
+  el.emptyState.hidden = sharing;
+  el.stage.hidden = !sharing;
+  for (const b of [el.copyUrlBtn, el.stopBtn, el.lockBtn, el.membersBtn]) b.hidden = !sharing;
+  if (!sharing) el.sidePanel.hidden = true;
+}
+
+function renderLockBtn() {
+  el.lockBtn.textContent = locked ? 'ロック中' : '入室受付中';
+  el.lockBtn.className = locked ? 'warn' : 'secondary';
+}
+
+function refreshHost() {
+  if (!localStream) return;
+  const count = approvedCount();
+  const pending = guestList(false).length;
+  setStatus(`${locked ? 'ロック中 ' : ''}共有中 (${count}人)`, locked ? 'locked' : 'live');
+  el.membersBtn.textContent = pending ? `参加者 (${count}) 承認待ち${pending}` : `参加者 (${count})`;
+  el.memberCount.textContent = `${count} / ${CONFIG.maxGuests}`;
+  renderMembers();
+}
+
+function peerRow(id, g, buttons) {
+  const row = document.createElement('div');
+  row.className = 'peer-item';
+  const name = document.createElement('span');
+  name.className = 'peer-name';
+  name.textContent = g.name;
+  const tag = document.createElement('span'); // 同名のなりすまし区別用
+  tag.className = 'peer-id';
+  tag.textContent = `#${id.slice(0, 4)}`;
+  name.appendChild(tag);
+  const actions = document.createElement('div');
+  actions.className = 'peer-actions';
+  actions.append(...buttons);
+  row.append(name, actions);
+  return row;
+}
+
+function actionButton(label, cls, handler) {
+  const b = document.createElement('button');
+  b.className = cls;
+  b.textContent = label;
+  b.onclick = handler;
+  return b;
+}
+
+function renderMembers() {
+  const pending = guestList(false);
+  el.pendingSection.hidden = pending.length === 0;
+  el.pendingList.replaceChildren(...pending.map(([id, g]) => peerRow(id, g, [
+    actionButton('許可', 'success', () => approve(id)),
+    actionButton('拒否', 'danger', () => ban(id, 'ホストによって入室が拒否されました。')),
+  ])));
+
+  const approved = guestList(true);
+  if (!approved.length) {
+    const none = document.createElement('div');
+    none.className = 'none';
+    none.textContent = '参加者はまだいません';
+    el.approvedList.replaceChildren(none);
+  } else {
+    el.approvedList.replaceChildren(...approved.map(([id, g]) => peerRow(id, g, [
+      actionButton('キック', 'danger', () => ban(id, 'ホストによって退出させられました。')),
+    ])));
+  }
+}
+
+async function copyInviteUrl() {
+  const url = new URL(location.href);
+  url.search = '';
+  url.hash = '';
+  url.searchParams.set('host', myId);
+  try {
+    await navigator.clipboard.writeText(url.toString());
+    toast('招待URLをコピーしました。Discordなどに貼ってください');
+  } catch {
+    prompt('招待URLをコピーしてください:', url.toString());
+  }
+}
+
+async function startHosting() {
+  if (typeof navigator.mediaDevices?.getDisplayMedia !== 'function') {
+    toast('画面共有はPCのブラウザから行ってください');
+    el.emptyDesc.textContent = 'このブラウザは画面共有に対応していません。共有はPCから、視聴と書き込みはスマホでも可能です。';
+    return;
+  }
+  try {
+    localStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+  } catch (e) {
+    console.error(e);
+    if (e.name === 'NotAllowedError') toast('画面共有がキャンセルされました');
+    else toast('画面共有を開始できませんでした。PCのブラウザからお試しください');
+    return;
+  }
+  video.srcObject = localStream;
+  localStream.getVideoTracks()[0].onended = stopSharing;
+  setHostUi(true);
+  refreshHost();
+  resetView();
+  await copyInviteUrl();
+}
+
+function stopSharing() {
+  localStream?.getTracks().forEach((t) => t.stop());
+  localStream = null;
+  for (const g of [...guests.values()]) dropGuest(g, { type: 'ended', reason: 'ホストが共有を終了しました。' });
+  guests.clear();
+  banned.clear();
+  strokes.length = 0;
+  locked = false;
+  renderLockBtn();
+  resetView();
+  setHostUi(false);
+  setStatus('待機中（ホスト）');
+}
+
+function dropGuest(g, notice) {
+  clearTimeout(g.joinTimer);
+  g.call?.close();
+  if (notice && g.conn.open) g.conn.send(notice);
+  setTimeout(() => g.conn.close(), 200); // 通知が届くのを少し待つ
+}
+
+function approve(id) {
+  const g = guests.get(id);
+  if (!g || g.approved || !localStream) return;
+  if (approvedCount() >= CONFIG.maxGuests) return toast('満員のため承認できません');
+  g.approved = true;
+  g.conn.send({ type: 'approved' });
+  g.call = peer.call(id, localStream);
+  refreshHost();
+  toast(`「${g.name}」さんの入室を許可しました`);
+}
+
+function ban(id, reason) {
+  const g = guests.get(id);
+  if (!g) return;
+  guests.delete(id);
+  banned.add(id); // PeerIDは再接続で変えられるため、あくまで簡易的なブロック
+  dropGuest(g, { type: 'rejected', reason });
+  refreshHost();
+}
+
+function handleHostMessage(id, g, msg) {
+  if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') return;
+  if (!allowMessage(g)) return;
+
+  if (!g.approved) {
+    if (msg.type === 'join' && g.name === null) {
+      clearTimeout(g.joinTimer);
+      g.name = sanitizeName(msg.name);
+      el.sidePanel.hidden = false;
+      refreshHost();
+      toast(`「${g.name}」さんから入室リクエストが届きました`);
+    }
+    return;
+  }
+  if (msg.type === 'draw') {
+    const draw = parseDraw(msg);
+    if (!draw) return;
+    addStroke(draw);
+    broadcast(draw, id);
+  } else if (msg.type === 'clear') {
+    strokes.length = 0;
+    broadcast({ type: 'clear' }, id);
+  }
+}
+
+peer.on('connection', (conn) => {
+  const deny = (reason) => conn.on('open', () => {
+    conn.send({ type: 'rejected', reason });
+    setTimeout(() => conn.close(), 200);
+  });
+
+  if (isGuest) return conn.close();
+  if (!localStream) return deny('ホストはまだ画面共有を開始していません。');
+  if (banned.has(conn.peer)) return deny('このルームへの入室は拒否されています。');
+  if (conn.serialization !== 'json') return deny('対応していない通信形式です。'); // バイナリ形式のパーサを使わせない
+  if (guests.has(conn.peer)) return deny('すでに接続中です。');
+  if (locked) return deny('このルームはロックされています。');
+  if (guests.size >= CONFIG.maxGuests + CONFIG.maxPending) return deny('現在混み合っています。');
+
+  const id = conn.peer;
+  const g = { conn, name: null, approved: false, call: null, count: 0, windowStart: performance.now() };
+  g.joinTimer = setTimeout(() => {
+    if (guests.get(id) === g && g.name === null) {
+      guests.delete(id);
+      dropGuest(g, { type: 'rejected', reason: '入室リクエストがタイムアウトしました。' });
+    }
+  }, CONFIG.joinTimeoutMs);
+  guests.set(id, g);
+
+  conn.on('data', (msg) => handleHostMessage(id, g, msg));
+  conn.on('close', () => {
+    if (guests.get(id) !== g) return;
+    clearTimeout(g.joinTimer);
+    g.call?.close();
+    guests.delete(id);
+    refreshHost();
+  });
+});
+
+el.lockBtn.onclick = () => {
+  locked = !locked;
+  renderLockBtn();
+  refreshHost();
+  toast(locked ? 'ルームをロックしました（新規入室を拒否します）' : 'ルームのロックを解除しました');
+};
+el.copyUrlBtn.onclick = copyInviteUrl;
+el.stopBtn.onclick = stopSharing;
+
+// ---------- ゲスト ----------
+let hostConn = null;
+
+function showEnded(reason, status) {
+  el.stage.hidden = true;
+  video.srcObject = null;
+  el.emptyState.hidden = false;
+  el.emptyTitle.textContent = '接続が終了しました';
+  el.emptyDesc.textContent = reason;
+  el.primaryActionBtn.hidden = true;
+  el.guestNameInput.hidden = true;
+  setStatus(status);
+  toast(reason);
+}
+
+function joinRoom() {
+  const name = sanitizeName(el.guestNameInput.value);
+  el.primaryActionBtn.disabled = true;
+  el.guestNameInput.disabled = true;
+  el.primaryActionBtn.textContent = 'ホストの承認を待っています...';
+  setStatus('承認待ち...');
+
+  const conn = peer.connect(hostId, { serialization: 'json' });
+  hostConn = conn;
+  conn.on('open', () => conn.send({ type: 'join', name }));
+  conn.on('data', (msg) => {
+    if (!msg || typeof msg !== 'object') return;
+    switch (msg.type) {
+      case 'approved':
+        setStatus('承認されました（映像受信中...）');
+        break;
+      case 'rejected':
+      case 'ended':
+        showEnded(typeof msg.reason === 'string' ? msg.reason.slice(0, 100) : '接続が終了しました。',
+          msg.type === 'rejected' ? '入室拒否' : '終了');
+        break;
+      case 'draw': {
+        const draw = parseDraw(msg);
+        if (draw) addStroke(draw);
+        break;
       }
-    });
-
-    let myPeerId = null;
-    let localStream = null;
-    let isRoomLocked = false;
-    let hostDataConn = null;
-
-    // ホスト側の接続管理
-    const pendingGuests = new Map();
-    const approvedGuests = new Map();
-    const bannedPeers = new Set();
-
-    let currentColor = '#ff3b30';
-    let currentHoldMs = 2000;
-    const strokes = [];
-
-    // --- ズーム＆パン状態管理 ---
-    let zoom = 1;
-    let panX = 0;
-    let panY = 0;
-    const activePointers = new Map();
-    let isDrawing = false;
-    let lastPos = null;
-    let prevPinch = null;
-    let isPanningPC = false;
-    let lastPanPC = null;
-
-    function clampPan() {
-      const w = stage.clientWidth;
-      const h = stage.clientHeight;
-      const minX = w * (1 - zoom);
-      const minY = h * (1 - zoom);
-      panX = Math.min(0, Math.max(minX, panX));
-      panY = Math.min(0, Math.max(minY, panY));
+      case 'clear':
+        strokes.length = 0;
+        break;
     }
-
-    function applyTransform() {
-      clampPan();
-      viewport.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`;
-      if (zoom > 1.01) {
-        resetZoomBtn.style.display = 'inline-block';
-        resetZoomBtn.textContent = `${Math.round(zoom * 100)}% ↺`;
-      } else {
-        resetZoomBtn.style.display = 'none';
-      }
-    }
-
-    function resetZoom() {
-      zoom = 1;
-      panX = 0;
-      panY = 0;
-      applyTransform();
-    }
-
-    resetZoomBtn.onclick = resetZoom;
-    window.addEventListener('resize', applyTransform);
-
-    // --- ユーティリティ ---
-    let toastTimer = null;
-    function showToast(msg) {
-      toastEl.textContent = msg;
-      toastEl.classList.add('show');
-      clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => toastEl.classList.remove('show'), 3500);
-    }
-
-    function sanitizeName(raw) {
-      if (typeof raw !== 'string') return 'ゲスト';
-      const cleaned = raw.trim().slice(0, 20);
-      return cleaned || 'ゲスト';
-    }
-
-    function isValidDrawMessage(msg) {
-      if (!msg || typeof msg !== 'object') return false;
-      if (!msg.from || !msg.to) return false;
-      const coords = [msg.from.x, msg.from.y, msg.to.x, msg.to.y];
-      if (!coords.every(n => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1)) {
-        return false;
-      }
-      if (!ALLOWED_COLORS.has(msg.color)) return false;
-      if (msg.holdMs !== null && (typeof msg.holdMs !== 'number' || !Number.isFinite(msg.holdMs) || msg.holdMs < 1000 || msg.holdMs > 10000)) {
-        return false;
-      }
-      return true;
-    }
-
-    function pushStroke(stroke) {
-      strokes.push(stroke);
-      if (strokes.length > MAX_STROKES) {
-        strokes.splice(0, strokes.length - MAX_STROKES);
-      }
-    }
-
-    function checkRateLimit(guestInfo) {
-      const now = Date.now();
-      if (now - guestInfo.windowStart >= 1000) {
-        guestInfo.windowStart = now;
-        guestInfo.msgCount = 0;
-      }
-      guestInfo.msgCount++;
-      return guestInfo.msgCount <= MAX_MSGS_PER_SEC;
-    }
-
-    function getInviteUrl() {
-      const url = new URL(location.href);
-      url.search = `?host=${myPeerId}`;
-      return url.toString();
-    }
-
-    async function copyInviteUrl() {
-      try {
-        await navigator.clipboard.writeText(getInviteUrl());
-        showToast('招待URLをコピーしました！Discordに貼ってください');
-      } catch {
-        prompt('以下の招待URLをコピーしてください:', getInviteUrl());
-      }
-    }
-
-    // --- UI操作 ---
-    document.querySelectorAll('.color-btn').forEach(btn => {
-      btn.onclick = () => {
-        document.querySelectorAll('.color-btn').forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
-        currentColor = btn.dataset.color;
-      };
-    });
-
-    fadeRange.addEventListener('input', () => {
-      const val = Number(fadeRange.value);
-      if (val >= 11) {
-        currentHoldMs = null;
-        fadeVal.textContent = '∞';
-      } else {
-        currentHoldMs = val * 1000;
-        fadeVal.textContent = `${val}秒`;
-      }
-    });
-
-    clearBtn.onclick = () => {
-      strokes.length = 0;
-      sendToPeers({ type: 'clear' });
-      showToast('画面の線をすべて消しました');
-    };
-
-    membersBtn.onclick = () => {
-      sidePanel.classList.toggle('open');
-    };
-
-    lockBtn.onclick = () => {
-      isRoomLocked = !isRoomLocked;
-      lockBtn.textContent = isRoomLocked ? '🔒 ロック中' : '入室受付中';
-      lockBtn.className = isRoomLocked ? 'warn' : 'secondary';
-      updateHostStatus();
-      showToast(isRoomLocked ? 'ルームをロックしました（新規入室を拒否します）' : 'ルームのロックを解除しました');
-    };
-
-    video.addEventListener('loadedmetadata', () => {
-      canvas.width = video.videoWidth || 1280;
-      canvas.height = video.videoHeight || 720;
-      resetZoom();
-    });
-
-    // --- 初期化 ---
-    if (isGuest) {
-      emptyTitle.textContent = '共有ルームに参加する';
-      emptyDesc.textContent = '表示名を入力してリクエストを送ってください。ホストが承認すると画面共有が表示されます。';
-      guestNameInput.style.display = 'block';
-    }
-
-    peer.on('open', (id) => {
-      myPeerId = id;
-      primaryActionBtn.disabled = false;
-      if (isGuest) {
-        statusBadge.textContent = '入室前（ゲスト）';
-        primaryActionBtn.textContent = 'ホストに入室リクエストを送る';
-      } else {
-        statusBadge.textContent = '待機中（ホスト）';
-        primaryActionBtn.textContent = '画面共有を開始してURLをコピー';
-      }
-    });
-
-    peer.on('error', (err) => {
-      console.error(err);
-      statusBadge.textContent = `エラー: ${err.type}`;
-      showToast(`接続エラー (${err.type})`);
-    });
-
-    primaryActionBtn.onclick = async () => {
-      if (isGuest) {
-        requestJoinAsGuest();
-      } else {
-        await startHosting();
-      }
-    };
-
-    // --- ホスト側処理 ---
-    async function startHosting() {
-      if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
-        const msg = 'お使いのブラウザは画面共有に対応していません。画面共有はPCのブラウザから行ってください（視聴・書き込みはスマホでも可能です）。';
-        showToast('画面共有はPCから行ってください');
-        emptyDesc.textContent = msg;
-        return;
-      }
-
-      try {
-        localStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
-        video.srcObject = localStream;
-        emptyState.style.display = 'none';
-        stage.style.display = 'block';
-        copyUrlBtn.style.display = 'inline-block';
-        stopBtn.style.display = 'inline-block';
-        lockBtn.style.display = 'inline-block';
-        membersBtn.style.display = 'inline-block';
-        updateHostStatus();
-        resetZoom();
-
-        localStream.getVideoTracks()[0].onended = stopSharing;
-        await copyInviteUrl();
-      } catch (e) {
-        console.error(e);
-        if (e.name === 'NotSupportedError' || e.name === 'TypeError') {
-          showToast('画面共有はPCから行ってください');
-          emptyDesc.textContent = 'お使いの環境では画面共有を開始できませんでした。PCのブラウザからご利用ください。';
-        } else if (e.name === 'NotAllowedError') {
-          showToast('画面共有がキャンセルされました');
-        }
-      }
-    }
-
-    function stopSharing() {
-      if (localStream) {
-        localStream.getTracks().forEach(t => t.stop());
-        localStream = null;
-      }
-      pendingGuests.forEach(({ conn }) => conn.close());
-      pendingGuests.clear();
-      approvedGuests.forEach(({ conn, call }) => {
-        if (call) call.close();
-        conn.close();
-      });
-      approvedGuests.clear();
-      bannedPeers.clear();
-      strokes.length = 0;
-      isRoomLocked = false;
-      resetZoom();
-
-      stage.style.display = 'none';
-      sidePanel.classList.remove('open');
-      emptyState.style.display = 'block';
-      copyUrlBtn.style.display = 'none';
-      stopBtn.style.display = 'none';
-      lockBtn.style.display = 'none';
-      membersBtn.style.display = 'none';
-      statusBadge.textContent = '待機中（ホスト）';
-      statusBadge.className = 'badge';
-      renderMemberPanel();
-    }
-
-    copyUrlBtn.onclick = copyInviteUrl;
-    stopBtn.onclick = stopSharing;
-
-    function updateHostStatus() {
-      if (isGuest || !localStream) return;
-      const count = approvedGuests.size;
-      const pending = pendingGuests.size;
-      statusBadge.textContent = isRoomLocked
-        ? `🔒 共有中 (${count}人)`
-        : `共有中 (${count}人)`;
-      statusBadge.className = isRoomLocked ? 'badge locked' : 'badge live';
-      membersBtn.textContent = pending > 0 ? `参加者 (${count}) 🔔${pending}` : `参加者 (${count})`;
-      memberCountLabel.textContent = `${count} / ${MAX_GUESTS}`;
-    }
-
-    peer.on('connection', (conn) => {
-      if (isGuest) return;
-
-      const rejectImmediate = (reason) => {
-        conn.on('open', () => {
-          conn.send({ type: 'rejected', reason });
-          setTimeout(() => conn.close(), 200);
-        });
-      };
-
-      if (!localStream) return rejectImmediate('ホストはまだ画面共有を開始していません。');
-      if (bannedPeers.has(conn.peer)) return rejectImmediate('このルームへの入室は拒否されています。');
-      if (isRoomLocked) return rejectImmediate('このルームはロックされています。');
-      if (approvedGuests.size >= MAX_GUESTS) return rejectImmediate('ルームが満員です。');
-
-      conn.on('data', (msg) => {
-        if (!msg || typeof msg !== 'object') return;
-
-        if (!approvedGuests.has(conn.peer)) {
-          if (msg.type === 'join' && !pendingGuests.has(conn.peer)) {
-            const name = sanitizeName(msg.name);
-            pendingGuests.set(conn.peer, { conn, name });
-            updateHostStatus();
-            renderMemberPanel();
-            sidePanel.classList.add('open');
-            showToast(`「${name}」さんから入室リクエストが届きました`);
-          }
-          return;
-        }
-
-        const guest = approvedGuests.get(conn.peer);
-        if (!checkRateLimit(guest)) return;
-
-        if (msg.type === 'draw') {
-          if (!isValidDrawMessage(msg)) return;
-          pushStroke({ ...msg, createdAt: Date.now() });
-          broadcastToApproved(msg, conn.peer);
-        } else if (msg.type === 'clear') {
-          strokes.length = 0;
-          broadcastToApproved({ type: 'clear' }, conn.peer);
-        }
-      });
-
-      conn.on('close', () => {
-        pendingGuests.delete(conn.peer);
-        const guest = approvedGuests.get(conn.peer);
-        if (guest) {
-          if (guest.call) guest.call.close();
-          approvedGuests.delete(conn.peer);
-        }
-        updateHostStatus();
-        renderMemberPanel();
-      });
-    });
-
-    function approveGuest(peerId) {
-      const pending = pendingGuests.get(peerId);
-      if (!pending) return;
-      if (approvedGuests.size >= MAX_GUESTS) {
-        showToast('満員のため承認できません');
-        return;
-      }
-      pendingGuests.delete(peerId);
-
-      pending.conn.send({ type: 'approved' });
-      const call = peer.call(peerId, localStream);
-      approvedGuests.set(peerId, {
-        conn: pending.conn,
-        call,
-        name: pending.name,
-        msgCount: 0,
-        windowStart: Date.now()
-      });
-
-      updateHostStatus();
-      renderMemberPanel();
-      showToast(`「${pending.name}」さんの入室を許可しました`);
-    }
-
-    function rejectGuest(peerId) {
-      const pending = pendingGuests.get(peerId);
-      if (!pending) return;
-      pendingGuests.delete(peerId);
-      bannedPeers.add(peerId);
-      pending.conn.send({ type: 'rejected', reason: 'ホストによって入室が拒否されました。' });
-      setTimeout(() => pending.conn.close(), 200);
-      updateHostStatus();
-      renderMemberPanel();
-    }
-
-    function kickGuest(peerId) {
-      const guest = approvedGuests.get(peerId);
-      if (!guest) return;
-      approvedGuests.delete(peerId);
-      bannedPeers.add(peerId);
-      if (guest.call) guest.call.close();
-      guest.conn.send({ type: 'rejected', reason: 'ホストによって退出させられました。' });
-      setTimeout(() => guest.conn.close(), 200);
-      updateHostStatus();
-      renderMemberPanel();
-      showToast(`「${guest.name}」さんを退出させました`);
-    }
-
-    function renderMemberPanel() {
-      pendingList.textContent = '';
-      approvedList.textContent = '';
-
-      pendingSection.style.display = pendingGuests.size > 0 ? 'block' : 'none';
-      pendingGuests.forEach((info, peerId) => {
-        const item = document.createElement('div');
-        item.className = 'peer-item';
-
-        const nameEl = document.createElement('span');
-        nameEl.className = 'peer-name';
-        nameEl.textContent = info.name;
-
-        const actions = document.createElement('div');
-        actions.className = 'peer-actions';
-
-        const okBtn = document.createElement('button');
-        okBtn.className = 'success';
-        okBtn.textContent = '許可';
-        okBtn.onclick = () => approveGuest(peerId);
-
-        const ngBtn = document.createElement('button');
-        ngBtn.className = 'danger';
-        ngBtn.textContent = '拒否';
-        ngBtn.onclick = () => rejectGuest(peerId);
-
-        actions.append(okBtn, ngBtn);
-        item.append(nameEl, actions);
-        pendingList.appendChild(item);
-      });
-
-      if (approvedGuests.size === 0) {
-        const empty = document.createElement('div');
-        empty.style.fontSize = '12px';
-        empty.style.color = '#949ba4';
-        empty.textContent = '参加者はまだいません';
-        approvedList.appendChild(empty);
-      } else {
-        approvedGuests.forEach((info, peerId) => {
-          const item = document.createElement('div');
-          item.className = 'peer-item';
-
-          const nameEl = document.createElement('span');
-          nameEl.className = 'peer-name';
-          nameEl.textContent = info.name;
-
-          const kickBtn = document.createElement('button');
-          kickBtn.className = 'danger';
-          kickBtn.textContent = 'キック';
-          kickBtn.onclick = () => kickGuest(peerId);
-
-          item.append(nameEl, kickBtn);
-          approvedList.appendChild(item);
-        });
-      }
-    }
-
-    // --- ゲスト側処理 ---
-    function requestJoinAsGuest() {
-      const name = sanitizeName(guestNameInput.value);
-      primaryActionBtn.disabled = true;
-      guestNameInput.disabled = true;
-      primaryActionBtn.textContent = 'ホストの承認を待っています...';
-      statusBadge.textContent = '承認待ち...';
-
-      const conn = peer.connect(targetHostId);
-      hostDataConn = conn;
-
-      conn.on('open', () => {
-        conn.send({ type: 'join', name });
-      });
-
-      conn.on('data', (msg) => {
-        if (!msg || typeof msg !== 'object') return;
-        if (msg.type === 'approved') {
-          statusBadge.textContent = '承認されました（映像受信中...）';
-        } else if (msg.type === 'rejected') {
-          const reason = typeof msg.reason === 'string' ? msg.reason : '入室できませんでした。';
-          statusBadge.textContent = '入室拒否';
-          statusBadge.className = 'badge';
-          stage.style.display = 'none';
-          video.srcObject = null;
-          emptyState.style.display = 'block';
-          emptyTitle.textContent = '接続が終了しました';
-          emptyDesc.textContent = reason;
-          primaryActionBtn.style.display = 'none';
-          guestNameInput.style.display = 'none';
-          showToast(reason);
-        } else if (msg.type === 'draw') {
-          if (isValidDrawMessage(msg)) {
-            pushStroke({ ...msg, createdAt: Date.now() });
-          }
-        } else if (msg.type === 'clear') {
-          strokes.length = 0;
-        }
-      });
-
-      conn.on('close', () => {
-        if (stage.style.display === 'block') {
-          statusBadge.textContent = '切断されました';
-          statusBadge.className = 'badge';
-          video.srcObject = null;
-          showToast('ホストとの接続が切れました');
-        }
-      });
-    }
-
-    peer.on('call', (call) => {
-      if (!isGuest || call.peer !== targetHostId) return;
-      call.answer();
-      call.on('stream', (remoteStream) => {
-        video.srcObject = remoteStream;
-        video.play().catch(() => {});
-        emptyState.style.display = 'none';
-        stage.style.display = 'block';
-        statusBadge.textContent = '視聴＆書き込み中';
-        statusBadge.className = 'badge live';
-        resetZoom();
-      });
-    });
-
-    // --- 共通：データ送信 ---
-    function broadcastToApproved(data, excludePeerId = null) {
-      approvedGuests.forEach((guest, peerId) => {
-        if (peerId !== excludePeerId && guest.conn.open) {
-          guest.conn.send(data);
-        }
-      });
-    }
-
-    function sendToPeers(data) {
-      if (isGuest) {
-        if (hostDataConn && hostDataConn.open) hostDataConn.send(data);
-      } else {
-        broadcastToApproved(data);
-      }
-    }
-
-    // --- ポインター操作（1本指：手ブレ補正つき描画 ／ 2本指：ピンチ拡縮＆移動 ／ 中ボタン：PC移動） ---
-    function getNormalizedPos(e) {
-      const rect = canvas.getBoundingClientRect();
-      return {
-        x: Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width)),
-        y: Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height))
-      };
-    }
-
-    function getPinchState() {
-      const pts = Array.from(activePointers.values());
-      const dx = pts[1].x - pts[0].x;
-      const dy = pts[1].y - pts[0].y;
-      const stageRect = stage.getBoundingClientRect();
-      return {
-        dist: Math.hypot(dx, dy) || 1,
-        midX: (pts[0].x + pts[1].x) / 2 - stageRect.left,
-        midY: (pts[0].y + pts[1].y) / 2 - stageRect.top
-      };
-    }
-
-    canvas.addEventListener('pointerdown', (e) => {
-      canvas.setPointerCapture(e.pointerId);
-
-      // PCの中ボタン（ホイール押し込み）ドラッグで画面移動
-      if (e.button === 1) {
-        e.preventDefault();
-        isPanningPC = true;
-        lastPanPC = { x: e.clientX, y: e.clientY };
-        return;
-      }
-
-      // 左クリックまたはタッチのみ受け付け
-      if (e.pointerType === 'mouse' && e.button !== 0) return;
-
-      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-
-      if (activePointers.size === 1) {
-        isDrawing = true;
-        lastPos = getNormalizedPos(e);
-      } else if (activePointers.size === 2) {
-        isDrawing = false;
-        prevPinch = getPinchState();
-      } else {
-        isDrawing = false;
-      }
-    });
-
-    canvas.addEventListener('pointermove', (e) => {
-      if (isPanningPC && lastPanPC) {
-        panX += e.clientX - lastPanPC.x;
-        panY += e.clientY - lastPanPC.y;
-        lastPanPC = { x: e.clientX, y: e.clientY };
-        applyTransform();
-        return;
-      }
-
-      if (!activePointers.has(e.pointerId)) return;
-      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-
-      if (activePointers.size === 2) {
-        const curr = getPinchState();
-        if (prevPinch) {
-          const scaleFactor = curr.dist / prevPinch.dist;
-          const newZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom * scaleFactor));
-
-          const contentX = (prevPinch.midX - panX) / zoom;
-          const contentY = (prevPinch.midY - panY) / zoom;
-          zoom = newZoom;
-          panX = curr.midX - contentX * zoom;
-          panY = curr.midY - contentY * zoom;
-          applyTransform();
-        }
-        prevPinch = curr;
-        return;
-      }
-
-      if (activePointers.size === 1 && isDrawing) {
-        const rawPos = getNormalizedPos(e);
-
-        // 1. EMA（指数移動平均）で手ブレを滑らかに補正
-        const smoothedPos = {
-          x: lastPos.x + (rawPos.x - lastPos.x) * SMOOTHING,
-          y: lastPos.y + (rawPos.y - lastPos.y) * SMOOTHING
-        };
-
-        // 2. 細かな震えを間引く（拡大時は閾値を細かく調整）
-        const dist = Math.hypot(smoothedPos.x - lastPos.x, smoothedPos.y - lastPos.y);
-        if (dist < MIN_DRAW_DIST / zoom) return;
-
-        const msg = {
-          type: 'draw',
-          from: lastPos,
-          to: smoothedPos,
-          color: currentColor,
-          holdMs: currentHoldMs
-        };
-        pushStroke({ ...msg, createdAt: Date.now() });
-        sendToPeers(msg);
-        lastPos = smoothedPos;
-      }
-    });
-
-    function handlePointerEnd(e) {
-      if (e.button === 1) {
-        isPanningPC = false;
-        lastPanPC = null;
-      }
-      activePointers.delete(e.pointerId);
-      if (activePointers.size < 2) {
-        prevPinch = null;
-      }
-      isDrawing = false;
-    }
-
-    canvas.addEventListener('pointerup', handlePointerEnd);
-    canvas.addEventListener('pointercancel', handlePointerEnd);
-
-    // --- PCマウスホイール：カーソル位置を中心に拡縮 ---
-    stage.addEventListener('wheel', (e) => {
-      e.preventDefault();
-      const stageRect = stage.getBoundingClientRect();
-      const mouseX = e.clientX - stageRect.left;
-      const mouseY = e.clientY - stageRect.top;
-
-      const zoomFactor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
-      const newZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom * zoomFactor));
-
-      const contentX = (mouseX - panX) / zoom;
-      const contentY = (mouseY - panY) / zoom;
-      zoom = newZoom;
-      panX = mouseX - contentX * zoom;
-      panY = mouseY - contentY * zoom;
-      applyTransform();
-    }, { passive: false });
-
-    // --- フェードアウト描画ループ ---
-    function renderLoop() {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      const now = Date.now();
-      const lineWidth = Math.max(4, canvas.width * 0.0045);
-
-      for (let i = strokes.length - 1; i >= 0; i--) {
-        const s = strokes[i];
-        let alpha = 1;
-
-        if (s.holdMs !== null) {
-          const holdMs = s.holdMs ?? 2000;
-          const age = now - s.createdAt;
-          if (age > holdMs + FADE_MS) {
-            strokes.splice(i, 1);
-            continue;
-          }
-          alpha = age < holdMs ? 1 : 1 - (age - holdMs) / FADE_MS;
-        }
-
-        ctx.save();
-        ctx.globalAlpha = Math.max(0, alpha);
-        ctx.strokeStyle = s.color;
-        ctx.lineWidth = lineWidth;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(s.from.x * canvas.width, s.from.y * canvas.height);
-        ctx.lineTo(s.to.x * canvas.width, s.to.y * canvas.height);
-        ctx.stroke();
-        ctx.restore();
-      }
-      requestAnimationFrame(renderLoop);
-    }
-    renderLoop();
-  </script>
+  });
+  conn.on('close', () => {
+    if (!el.stage.hidden) showEnded('ホストとの接続が切れました。', '切断されました');
+  });
+}
+
+peer.on('call', (call) => {
+  if (!isGuest || call.peer !== hostId) return;
+  call.answer();
+  call.on('stream', (stream) => {
+    video.srcObject = stream;
+    video.play().catch(() => {});
+    el.emptyState.hidden = true;
+    el.stage.hidden = false;
+    setStatus('視聴＆書き込み中', 'live');
+    resetView();
+  });
+});
+
+// ---------- 初期表示 ----------
+if (isGuest) {
+  el.emptyTitle.textContent = '共有ルームに参加する';
+  el.emptyDesc.textContent = hostId
+    ? '表示名を入力してリクエストを送ってください。ホストが承認すると画面共有が表示されます。'
+    : '招待URLが正しくありません。ホストにURLを確認してください。';
+  el.guestNameInput.hidden = !hostId;
+}
+</script>
 </body>
 </html>
