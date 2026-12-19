@@ -316,9 +316,11 @@
     const ALLOWED_COLORS = new Set(['#ff3b30', '#ffcc00', '#34c759', '#00c7be', '#ff2d55']);
     const FADE_MS = 1000;
 
-    // --- ズーム定数 ---
+    // --- ズーム＆手ブレ補正定数（固定値） ---
     const MIN_ZOOM = 1;
     const MAX_ZOOM = 5;
+    const SMOOTHING = 0.45;      // 遅延を感じない程度の滑らかさ（0.1=強〜1.0=なし）
+    const MIN_DRAW_DIST = 0.002; // 細かい手の震えを間引く最小移動距離
 
     const params = new URLSearchParams(location.search);
     const targetHostId = params.get('host');
@@ -379,10 +381,10 @@
     let zoom = 1;
     let panX = 0;
     let panY = 0;
-    const activePointers = new Map(); // pointerId -> { x, y }
+    const activePointers = new Map();
     let isDrawing = false;
     let lastPos = null;
-    let prevPinch = null; // { dist, midX, midY }
+    let prevPinch = null;
     let isPanningPC = false;
     let lastPanPC = null;
 
@@ -873,7 +875,7 @@
       }
     }
 
-    // --- ポインター操作（1本指：描画 ／ 2本指：ピンチ拡縮＆移動 ／ 中ボタン：PC移動） ---
+    // --- ポインター操作（1本指：手ブレ補正つき描画 ／ 2本指：ピンチ拡縮＆移動 ／ 中ボタン：PC移動） ---
     function getNormalizedPos(e) {
       const rect = canvas.getBoundingClientRect();
       return {
@@ -914,7 +916,6 @@
         isDrawing = true;
         lastPos = getNormalizedPos(e);
       } else if (activePointers.size === 2) {
-        // 2本目の指が触れたら描画を止めてピンチズームに切り替え
         isDrawing = false;
         prevPinch = getPinchState();
       } else {
@@ -940,7 +941,6 @@
           const scaleFactor = curr.dist / prevPinch.dist;
           const newZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom * scaleFactor));
 
-          // ピンチの中心を軸に拡縮しつつ、2本指の移動に追従させる
           const contentX = (prevPinch.midX - panX) / zoom;
           const contentY = (prevPinch.midY - panY) / zoom;
           zoom = newZoom;
@@ -953,17 +953,28 @@
       }
 
       if (activePointers.size === 1 && isDrawing) {
-        const currentPos = getNormalizedPos(e);
+        const rawPos = getNormalizedPos(e);
+
+        // 1. EMA（指数移動平均）で手ブレを滑らかに補正
+        const smoothedPos = {
+          x: lastPos.x + (rawPos.x - lastPos.x) * SMOOTHING,
+          y: lastPos.y + (rawPos.y - lastPos.y) * SMOOTHING
+        };
+
+        // 2. 細かな震えを間引く（拡大時は閾値を細かく調整）
+        const dist = Math.hypot(smoothedPos.x - lastPos.x, smoothedPos.y - lastPos.y);
+        if (dist < MIN_DRAW_DIST / zoom) return;
+
         const msg = {
           type: 'draw',
           from: lastPos,
-          to: currentPos,
+          to: smoothedPos,
           color: currentColor,
           holdMs: currentHoldMs
         };
         pushStroke({ ...msg, createdAt: Date.now() });
         sendToPeers(msg);
-        lastPos = currentPos;
+        lastPos = smoothedPos;
       }
     });
 
@@ -976,7 +987,6 @@
       if (activePointers.size < 2) {
         prevPinch = null;
       }
-      // ピンチ終了後に残った1本指で意図しない線が描かれないよう常にfalseに戻す
       isDrawing = false;
     }
 
